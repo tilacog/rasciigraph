@@ -12,6 +12,8 @@ pub struct Config {
     height: u32,
     offset: u32,
     caption: String,
+    y_min: Option<f64>,
+    y_max: Option<f64>,
     #[cfg(feature = "color")]
     caption_color: Color,
     #[cfg(feature = "color")]
@@ -31,6 +33,8 @@ impl Default for Config {
             height: 0,
             offset: 0,
             caption: String::new(),
+            y_min: None,
+            y_max: None,
             #[cfg(feature = "color")]
             caption_color: Color::White,
             #[cfg(feature = "color")]
@@ -63,6 +67,41 @@ impl Config {
 
     pub fn with_offset(mut self, offset: u32) -> Self {
         self.offset = offset;
+        self
+    }
+
+    /// Clamp the y-axis to `[min, max]`. Values outside the range are
+    /// drawn at the clamped extreme; the configured range is reflected in
+    /// the y-axis labels.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `min > max`.
+    pub fn with_y_range(mut self, min: f64, max: f64) -> Self {
+        assert!(
+            min <= max,
+            "with_y_range: min ({}) must be <= max ({})",
+            min,
+            max
+        );
+        self.y_min = Some(min);
+        self.y_max = Some(max);
+        self
+    }
+
+    /// Pin only the lower bound of the y-axis. The upper bound continues
+    /// to be derived from the data unless [`Config::with_y_max`] is also
+    /// set.
+    pub fn with_y_min(mut self, min: f64) -> Self {
+        self.y_min = Some(min);
+        self
+    }
+
+    /// Pin only the upper bound of the y-axis. The lower bound continues
+    /// to be derived from the data unless [`Config::with_y_min`] is also
+    /// set.
+    pub fn with_y_max(mut self, max: f64) -> Self {
+        self.y_max = Some(max);
         self
     }
 
@@ -101,6 +140,37 @@ pub fn plot(series: Vec<f64>, config: Config) -> String {
     plot_many(vec![series], config)
 }
 
+/// Resolve the effective y-axis range and clamp `series` values to it.
+/// NaN entries are preserved.
+fn apply_range_overrides(
+    series: &mut [Vec<f64>],
+    data_min: f64,
+    data_max: f64,
+    config: &Config,
+) -> (f64, f64) {
+    let min = config.y_min.unwrap_or(data_min);
+    let max = config.y_max.unwrap_or(data_max);
+    assert!(
+        min <= max,
+        "rasciigraph: y_min ({}) must be <= y_max ({})",
+        min,
+        max
+    );
+
+    let range_overridden = config.y_min.is_some() || config.y_max.is_some();
+    if range_overridden {
+        for s in series.iter_mut() {
+            for v in s.iter_mut() {
+                if !v.is_nan() {
+                    *v = v.clamp(min, max);
+                }
+            }
+        }
+    }
+
+    (min, max)
+}
+
 pub fn plot_many(mut series: Vec<Vec<f64>>, mut config: Config) -> String {
     let mut len_max = series.iter().map(|s| s.len()).max().unwrap_or(0);
     if config.width > 0 {
@@ -113,11 +183,11 @@ pub fn plot_many(mut series: Vec<Vec<f64>>, mut config: Config) -> String {
         len_max = config.width as usize;
     }
 
-    let mut min = f64::MAX;
-    let mut max = f64::MIN;
+    let mut data_min = f64::MAX;
+    let mut data_max = f64::MIN;
 
-    (min, max) = series.iter().map(|s| min_max(s)).fold(
-        (min, max),
+    (data_min, data_max) = series.iter().map(|s| min_max(s)).fold(
+        (data_min, data_max),
         |(current_min, current_max), (next_min, next_max)| {
             (
                 f64::min(next_min, current_min),
@@ -125,6 +195,8 @@ pub fn plot_many(mut series: Vec<Vec<f64>>, mut config: Config) -> String {
             )
         },
     );
+
+    let (min, max) = apply_range_overrides(&mut series, data_min, data_max, &config);
 
     let interval = (max - min).abs();
     if config.height == 0 {
@@ -350,11 +422,11 @@ pub fn plot_many_colored(mut series: Vec<Vec<f64>>, mut config: Config) -> Color
         len_max = config.width as usize;
     }
 
-    let mut min = f64::MAX;
-    let mut max = f64::MIN;
+    let mut data_min = f64::MAX;
+    let mut data_max = f64::MIN;
 
-    (min, max) = series.iter().map(|s| min_max(s)).fold(
-        (min, max),
+    (data_min, data_max) = series.iter().map(|s| min_max(s)).fold(
+        (data_min, data_max),
         |(current_min, current_max), (next_min, next_max)| {
             (
                 f64::min(next_min, current_min),
@@ -362,6 +434,8 @@ pub fn plot_many_colored(mut series: Vec<Vec<f64>>, mut config: Config) -> Color
             )
         },
     );
+
+    let (min, max) = apply_range_overrides(&mut series, data_min, data_max, &config);
 
     let interval = (max - min).abs();
     if config.height == 0 {
@@ -829,6 +903,103 @@ mod tests {
  1.00 ┼────│─ 
  0.00 ┼─╯──╯ "; 
         assert_eq!(res, exp);
+    }
+
+    #[test]
+    fn test_y_range_both() {
+        // Acceptance 1: explicit [0, 100] regardless of data range.
+        let res = crate::plot(
+            vec![10.0, 20.0, 30.0, 40.0, 50.0],
+            crate::Config::default()
+                .with_y_min(0.0)
+                .with_y_max(100.0)
+                .with_height(10),
+        );
+        let exp = " 100.00 ┤     \n  90.00 ┤     \n  80.00 ┤     \n  70.00 ┤     \n  60.00 ┤     \n  50.00 ┤   ╭ \n  40.00 ┤  ╭╯ \n  30.00 ┤ ╭╯  \n  20.00 ┤╭╯   \n  10.00 ┼╯    \n   0.00 ┤    ";
+        assert_eq!(res, exp);
+    }
+
+    #[test]
+    fn test_y_min_only() {
+        // Acceptance 2: with only `with_y_min` set, top continues to track max(data).
+        let res = crate::plot(
+            vec![10.0, 20.0, 30.0, 40.0, 50.0],
+            crate::Config::default().with_y_min(0.0).with_height(5),
+        );
+        let exp = " 50.00 ┤   ╭ \n 40.00 ┤  ╭╯ \n 30.00 ┤ ╭╯  \n 20.00 ┤╭╯   \n 10.00 ┼╯    \n  0.00 ┤    ";
+        assert_eq!(res, exp);
+    }
+
+    #[test]
+    fn test_y_max_only() {
+        // y_max only: bottom continues to track min(data).
+        let res = crate::plot(
+            vec![10.0, 20.0, 30.0, 40.0, 50.0],
+            crate::Config::default().with_y_max(100.0).with_height(10),
+        );
+        let exp = " 100.00 ┤     \n  91.00 ┤     \n  82.00 ┤     \n  73.00 ┤     \n  64.00 ┤     \n  55.00 ┤   ╭ \n  46.00 ┤   │ \n  37.00 ┤  ╭╯ \n  28.00 ┤ ╭╯  \n  19.00 ┤╭╯   \n  10.00 ┼╯   ";
+        assert_eq!(res, exp);
+    }
+
+    #[test]
+    fn test_y_range_no_anchor_columns() {
+        // Acceptance 3: setting the range to the data extremes must not change the
+        // output — confirming no synthetic anchor columns leak in.
+        let data = vec![10.0, 20.0, 30.0, 40.0, 50.0];
+        let plain = crate::plot(data.clone(), crate::Config::default().with_height(10));
+        let pinned = crate::plot(
+            data,
+            crate::Config::default()
+                .with_y_min(10.0)
+                .with_y_max(50.0)
+                .with_height(10),
+        );
+        assert_eq!(plain, pinned);
+        // Same column count across every row.
+        let widths: Vec<usize> = pinned.lines().map(|l| l.chars().count()).collect();
+        let first = widths.first().copied().unwrap_or(0);
+        assert!(widths.iter().all(|&w| w == first || w == first - 1));
+    }
+
+    #[test]
+    fn test_y_range_clamps_out_of_range() {
+        // Values outside [y_min, y_max] are clamped to the extreme, not dropped,
+        // so the curve still has data.len() data columns.
+        let res = crate::plot(
+            vec![-50.0, 25.0, 50.0, 75.0, 150.0],
+            crate::Config::default()
+                .with_y_min(0.0)
+                .with_y_max(100.0)
+                .with_height(10),
+        );
+        let exp = " 100.00 ┤   ╭ \n  90.00 ┤   │ \n  80.00 ┤  ╭╯ \n  70.00 ┤  │  \n  60.00 ┤  │  \n  50.00 ┤ ╭╯  \n  40.00 ┤ │   \n  30.00 ┤╭╯   \n  20.00 ┤│    \n  10.00 ┤│    \n   0.00 ┼╯   ";
+        assert_eq!(res, exp);
+    }
+
+    #[test]
+    fn test_y_range_plot_many() {
+        // Acceptance 5: range overrides honored under plot_many too.
+        let res = super::plot_many(
+            vec![
+                vec![10.0, 30.0, 50.0, 70.0, 90.0],
+                vec![90.0, 70.0, 50.0, 30.0, 10.0],
+            ],
+            super::Config::default()
+                .with_y_min(0.0)
+                .with_y_max(100.0)
+                .with_height(10),
+        );
+        let exp = " 100.00 ┤     \n  90.00 ┼╮  ╭ \n  80.00 ┤│  │ \n  70.00 ┤╰╮╭╯ \n  60.00 ┤ ││  \n  50.00 ┤ ╰╮  \n  40.00 ┤ ││  \n  30.00 ┤╭╯╰╮ \n  20.00 ┤│  │ \n  10.00 ┼╯  ╰ \n   0.00 ┤    ";
+        assert_eq!(res, exp);
+    }
+
+    #[test]
+    #[should_panic(expected = "y_min")]
+    fn test_y_range_min_greater_than_max_panics() {
+        let _ = crate::plot(
+            vec![1.0, 2.0, 3.0],
+            crate::Config::default().with_y_min(10.0).with_y_max(5.0),
+        );
     }
 
     #[test]
