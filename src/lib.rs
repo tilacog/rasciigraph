@@ -14,6 +14,7 @@ pub struct Config {
     caption: String,
     y_min: Option<f64>,
     y_max: Option<f64>,
+    anchored_ends: bool,
     #[cfg(feature = "color")]
     caption_color: Color,
     #[cfg(feature = "color")]
@@ -35,6 +36,7 @@ impl Default for Config {
             caption: String::new(),
             y_min: None,
             y_max: None,
+            anchored_ends: false,
             #[cfg(feature = "color")]
             caption_color: Color::White,
             #[cfg(feature = "color")]
@@ -105,6 +107,13 @@ impl Config {
         self
     }
 
+    /// Force the leftmost and rightmost plot columns to sit at the y-axis
+    /// minimum, so the curve "closes" on both sides.
+    pub fn with_anchored_ends(mut self, anchored: bool) -> Self {
+        self.anchored_ends = anchored;
+        self
+    }
+
     #[cfg(feature = "color")]
     pub fn with_caption_color(mut self, color: Color) -> Self {
         self.caption_color = color;
@@ -140,8 +149,10 @@ pub fn plot(series: Vec<f64>, config: Config) -> String {
     plot_many(vec![series], config)
 }
 
-/// Resolve the effective y-axis range and clamp `series` values to it.
-/// NaN entries are preserved.
+/// Resolve the effective y-axis range and mutate `series` to match it:
+/// values are clamped into `[min, max]` (NaN preserved) and, if
+/// `config.anchored_ends` is set, the first and last entry of each
+/// series is forced to `min`.
 fn apply_range_overrides(
     series: &mut [Vec<f64>],
     data_min: f64,
@@ -158,12 +169,20 @@ fn apply_range_overrides(
     );
 
     let range_overridden = config.y_min.is_some() || config.y_max.is_some();
-    if range_overridden {
-        for s in series.iter_mut() {
+    for s in series.iter_mut() {
+        if range_overridden {
             for v in s.iter_mut() {
                 if !v.is_nan() {
                     *v = v.clamp(min, max);
                 }
+            }
+        }
+        if config.anchored_ends {
+            if let Some(first) = s.first_mut() {
+                *first = min;
+            }
+            if let Some(last) = s.last_mut() {
+                *last = min;
             }
         }
     }
@@ -973,6 +992,21 @@ mod tests {
                 .with_height(10),
         );
         let exp = " 100.00 ┤   ╭ \n  90.00 ┤   │ \n  80.00 ┤  ╭╯ \n  70.00 ┤  │  \n  60.00 ┤  │  \n  50.00 ┤ ╭╯  \n  40.00 ┤ │   \n  30.00 ┤╭╯   \n  20.00 ┤│    \n  10.00 ┤│    \n   0.00 ┼╯   ";
+        assert_eq!(res, exp);
+    }
+
+    #[test]
+    fn test_anchored_ends() {
+        // Acceptance 4 (stretch): leftmost and rightmost columns sit on the baseline.
+        let res = crate::plot(
+            vec![5.0, 8.0, 10.0, 8.0, 5.0],
+            crate::Config::default()
+                .with_y_min(0.0)
+                .with_y_max(10.0)
+                .with_height(10)
+                .with_anchored_ends(true),
+        );
+        let exp = " 10.00 ┤ ╭╮  \n  9.00 ┤ ││  \n  8.00 ┤╭╯╰╮ \n  7.00 ┤│  │ \n  6.00 ┤│  │ \n  5.00 ┤│  │ \n  4.00 ┤│  │ \n  3.00 ┤│  │ \n  2.00 ┤│  │ \n  1.00 ┤│  │ \n  0.00 ┼╯  ╰";
         assert_eq!(res, exp);
     }
 
